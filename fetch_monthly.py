@@ -18,57 +18,53 @@ RAW_BASE = f"https://raw.githubusercontent.com/{SOURCE_REPO}/main"
 
 
 def fetch_latest_monthly_file():
-    """找到最近一个月的榜单文件 YYYY/MM.md"""
-    today = datetime.utcnow()
-    # 月初榜单刚更新，保险起见优先取上个月
-    candidate = today.replace(day=1) - timedelta(days=1)
-    for _ in range(6):
-        path = candidate.strftime("%Y/%m.md")
-        url = f"{RAW_BASE}/{path}"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    """获取仓库主分支 README.md"""
+    url = f"{RAW_BASE}/README.md"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        raw = r.read()
+    # README 实际编码可能是 utf-8，失败时回退 latin-1
+    for enc in ("utf-8", "latin-1"):
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                text = r.read().decode("utf-8", errors="ignore")
-            print(f"[INFO] found latest monthly file: {path}")
-            return text, candidate.strftime("%Y%m")
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                candidate = candidate.replace(day=1) - timedelta(days=1)
-                continue
-            raise
-    raise RuntimeError("未找到最近 6 个月的榜单文件")
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        text = raw.decode("utf-8", errors="ignore")
+    # 从 README 标题提取月份，例如 "2026.06.30 本月最佳开源项目"
+    month_label = datetime.utcnow().strftime("%Y%m")
+    m = re.search(r"(\d{4})\.(\d{2})\.\d{2}\s+本月最佳开源项目", text)
+    if m:
+        month_label = f"{m.group(1)}{m.group(2)}"
+    print(f"[INFO] parsed README.md, month_label={month_label}")
+    return text, month_label
 
 
 def parse_monthly_markdown(text):
-    """解析月榜 markdown，返回项目列表"""
+    """解析 README 中的月榜表格，返回 Top30 项目列表"""
     rows = []
-    # 按区块拆分
-    blocks = re.split(r"\n(?=- \*\*榜单增长第\d+名)", text)
-    for block in blocks:
-        if "榜单增长第" not in block:
+    for line in text.splitlines():
+        if not line.startswith("|") or "github.com" not in line:
             continue
-        rank_match = re.search(r"榜单增长第(\d+)名\s*[：\:]\s*([^\*\n]+?)\s*\*\*", block)
-        url_match = re.search(r"开源地址\s*[：\:]\s*(https://github\.com/[^\s\)]+)", block)
-        stars_match = re.search(r"总星标数量\s*[：\:]\s*([\d,]+)", block)
-        growth_match = re.search(r"月Star增长量\s*[：\:]\s*([\d,]+)", block)
-        desc_match = re.search(r"项目描述\s*[：\:]\s*([^\n]*)", block)
-
-        if not rank_match or not url_match:
+        cells = [c.strip() for c in line.split("|")[1:-1]]
+        if len(cells) < 4:
             continue
-
-        name = rank_match.group(2).strip().rstrip("*").strip()
-        url = url_match.group(1).strip()
-        stars = stars_match.group(1).strip() if stars_match else "-"
-        growth = growth_match.group(1).strip() if growth_match else "-"
-        description = desc_match.group(1).strip() if desc_match else ""
-
+        rank, name_cell, stars, growth = cells[0], cells[1], cells[2], cells[3]
+        if not rank.isdigit():
+            continue
+        link_match = re.search(r"\[([^\]]+)\]\((https://github\.com/[^\)]+)\)", name_cell)
+        if not link_match:
+            continue
+        name = link_match.group(1).strip()
+        url = link_match.group(2).strip()
         rows.append({
-            "rank": int(rank_match.group(1)),
+            "rank": int(rank),
             "name": name,
             "url": url,
             "stars": stars,
-            "growth": growth,
-            "description": description,
+            "growth": re.sub(r"[^\d]", "", growth) or "-",
+            "description": "",
         })
 
     rows.sort(key=lambda x: x["rank"])
@@ -170,7 +166,7 @@ def summarize_with_ai(repos):
             {"role": "user", "content": prompt},
         ],
         "temperature": 0.4,
-        "max_tokens": 3000,
+        "max_tokens": 6000,
     }
 
     req = urllib.request.Request(
@@ -230,7 +226,7 @@ def format_message(rows, summaries, month_label):
     formatted_date = f"{month_label[:4]}.{month_label[4:]}"
 
     cards = []
-    for r in rows[:20]:
+    for r in rows[:30]:
         intro = summaries.get(r["name"], "暂无介绍")
         intro = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1", intro)
         intro = intro.replace("\n", " ")
@@ -280,7 +276,7 @@ def format_message(rows, summaries, month_label):
 <div class="wrap">
   <div class="hero">
     <div class="kicker">GitHub Monthly Rank</div>
-    <h1>每月飙升榜 Top20</h1>
+    <h1>每月飞升榜 Top30</h1>
     <p>{formatted_date} 期 · 精选本月最值得关注的开源项目</p>
   </div>
 {chr(10).join(cards)}
@@ -332,7 +328,7 @@ def main():
 
     print("[INFO] fetching repo details...")
     repos = []
-    for r in rows[:20]:
+    for r in rows[:30]:
         detail = fetch_repo_details(r["name"], github_token)
         if detail:
             repos.append(detail)
