@@ -1,0 +1,28 @@
+name: GitHub Monthly Rank Push
+
+on:
+  schedule:
+    # 每月 2 号上午 9:00 UTC+8 (对应 UTC 1:00)
+    - cron: '0 1 2 * *'
+  workflow_dispatch:
+
+jobs:
+  push-monthly:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Fetch and push
+        env:
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
+          AI_MODEL: ${{ secrets.AI_MODEL }}
+        run: python fetch_monthly.py
